@@ -25,19 +25,21 @@ does not read.
 
 ## Telegram
 
-It shares a bot through [switchboard](https://github.com/PlatanosVerdes/switchboard), which
-forwards the `edicto_` commands to `POST /telegram/update` and reads the menu from
-`GET /telegram/commands`. It answers one chat only.
+It shares a bot through [switchboard](https://github.com/PlatanosVerdes/switchboard): the
+`edicto_` commands and buttons come to `POST /telegram/update`, and the menu is read from
+`GET /telegram/commands`. Typed answers carry no command, so edicto must be switchboard's
+fallback; it ignores plain text unless it has just asked something. It answers one chat only.
 
 | Command | |
 | :--- | :--- |
-| `/edicto_alta 1234ABC moto` | Watch a plate, with an optional name; searches it at once |
-| `/edicto_baja 1234ABC` | Stop watching it |
-| `/edicto_lista` | Plates, notices found, last check |
-| `/edicto_buscar` | Check every plate now |
+| `/edicto_lista` | The plates, each with rename and remove buttons, plus Add and Search now |
+| `/edicto_alta` | Asks for a plate and an optional name; `/edicto_alta 1234ABC Coche` skips the question |
+| `/edicto_buscar` | Checks every plate now |
 
-Each notice is sent once. The daily check runs at `EDICTO_CHECK_AT`, at start if today's was
-missed, and retries hourly up to three times before reporting the failure.
+A new plate is searched at once, on the same message that asked for it. Removing one asks first.
+Each notice is sent once, on a message of its own with a button to its PDF. The daily check runs
+at `EDICTO_CHECK_AT`, at start if today's was missed, and retries hourly up to three times before
+reporting the failure.
 
 ## Config
 
