@@ -1,7 +1,7 @@
 # edicto
 
 Watches the BOE's [Tablón Edictal Único](https://www.boe.es/notificaciones/) for notices that
-name your number plates or a person's DNI/NIE, and tells you on Telegram. A fine lands there
+name your number plates, a person's DNI/NIE or a file number, and tells you on Telegram. A fine lands there
 when the letter could not be delivered, and from then on it counts as notified whether you
 read it or not.
 
@@ -22,12 +22,22 @@ DNI/NIE are searched the same way (`12345678Z`, `"12345678 Z"`, `"12345678-Z"`),
 catches the notices that list a fine by its holder alone, without the plate. A DNI/NIE is
 checked against its control letter before it is stored.
 
+A person needs a name and surnames, and is also searched by name in the two orders notices use
+(`"Ana Pérez Gil"`, `"Pérez Gil Ana"`; the search ignores case, accents and commas, not order).
+That finds notices that hide the DNI, but a name is not unique, so those come as possible
+matches to check in the PDF.
+
+A file number (`2026SACH1234567`, `2026/123456`) is searched exactly as written: the search keeps
+`/` inside a word. It follows a fine you already have through its resolution, enforcement and
+seizure. Short numbers repeat across administrations.
+
 ## Privacy
 
 - The state file (`state.json`) is AES-256-GCM encrypted with `EDICTO_STATE_KEY`; a plaintext
   file from an older version is encrypted on start.
-- Telegram never gets a full DNI/NIE: messages show `*****678Z`, buttons carry a keyed ref, and
-  the owner's own message that typed it is deleted from the chat, a mistyped one too.
+- Telegram never gets a full DNI/NIE or surnames: messages show `*****678Z Ana P.G.`, buttons
+  carry a keyed ref, and the owner's own message that typed them is deleted from the chat, a
+  mistyped one too.
 - Logs and stored errors name nothing: a failed search is "búsqueda 2", and network errors drop
   the URL with the query.
 - The full DNI/NIE leaves the service only as the BOE search itself, over HTTPS.
@@ -44,8 +54,8 @@ fallback; it ignores plain text unless it has just asked something. It answers o
 
 | Command | |
 | :--- | :--- |
-| `/edicto_lista` | Plates and people, each with rename and remove buttons, plus Add and Search now |
-| `/edicto_alta` | Asks for a plate or DNI/NIE and an optional name; `/edicto_alta 1234ABC Coche` skips the question |
+| `/edicto_lista` | Vehicles, people and files, each with rename and remove buttons, plus Add and Search now |
+| `/edicto_alta` | Asks what to watch (vehicle, person or file) and then for it; `/edicto_alta 1234ABC Coche`, `/edicto_alta 12345678Z Ana Pérez Gil` or `/edicto_alta expediente 2026/123456` skip the questions |
 | `/edicto_buscar` | Checks everything now |
 
 Anything new is searched at once, on the same message that asked for it. Removing one asks first.

@@ -198,31 +198,28 @@ func (a *app) check(ctx context.Context, watches []store.Watch, full bool) (int,
 
 	sent := 0
 	var errs []error
-	for i, v := range watches {
-		notices, err := a.search(ctx, v.ID)
+	for i, w := range watches {
+		hits, err := a.search(ctx, w)
 		if err != nil {
 			// The error reaches logs and the panel, so it names the watch by position, not by id.
 			errs = append(errs, fmt.Errorf("búsqueda %d: %w", i+1, err))
 			continue
 		}
-		ids := make([]string, len(notices))
-		for i, n := range notices {
-			ids[i] = n.ID
+		ids := make([]string, len(hits))
+		for j, h := range hits {
+			ids[j] = h.ID
 		}
-		fresh, err := a.st.MarkSeen(v.ID, ids)
+		fresh, err := a.st.MarkSeen(w.ID, ids)
 		if err != nil {
 			errs = append(errs, err)
 			continue
 		}
-		if len(fresh) == 0 {
-			continue
-		}
-		for _, n := range notices {
-			if slices.Contains(fresh, n.ID) {
-				a.send(ctx, noticeMessage(v, n), telegram.Keyboard{{{Text: "Abrir el PDF", URL: n.URL}}})
+		for _, h := range hits {
+			if slices.Contains(fresh, h.ID) {
+				a.send(ctx, noticeMessage(w, h.Notice, h.byName), telegram.Keyboard{{{Text: "Abrir el PDF", URL: h.URL}}})
+				sent++
 			}
 		}
-		sent += len(fresh)
 	}
 	err := errors.Join(errs...)
 	if full {
@@ -234,9 +231,39 @@ func (a *app) check(ctx context.Context, watches []store.Watch, full bool) (int,
 	return sent, err
 }
 
-func (a *app) search(ctx context.Context, id string) ([]teu.Notice, error) {
-	var all []teu.Notice
-	for i, q := range ident.Queries(id) {
+type query struct {
+	text   string
+	byName bool
+}
+
+// queries are a watch's search terms. A person is also searched by name, for the notices that
+// hide the DNI; those hits are only possible matches.
+func queries(w store.Watch) []query {
+	var qs []query
+	if w.Kind == ident.Case {
+		return []query{{text: w.ID}}
+	}
+	for _, q := range ident.Queries(w.ID) {
+		qs = append(qs, query{text: q})
+	}
+	if w.Kind == ident.Person {
+		if n, err := ident.ParseName(w.Name); err == nil {
+			for _, q := range ident.NameQueries(n) {
+				qs = append(qs, query{text: q, byName: true})
+			}
+		}
+	}
+	return qs
+}
+
+type hit struct {
+	teu.Notice
+	byName bool
+}
+
+func (a *app) search(ctx context.Context, w store.Watch) ([]hit, error) {
+	var all []hit
+	for i, q := range queries(w) {
 		if i > 0 {
 			select {
 			case <-ctx.Done():
@@ -244,13 +271,17 @@ func (a *app) search(ctx context.Context, id string) ([]teu.Notice, error) {
 			case <-time.After(queryPause):
 			}
 		}
-		notices, err := a.teu.Search(ctx, q)
+		notices, err := a.teu.Search(ctx, q.text)
 		if err != nil {
 			return nil, err
 		}
 		for _, n := range notices {
-			if !slices.ContainsFunc(all, func(x teu.Notice) bool { return x.ID == n.ID }) {
-				all = append(all, n)
+			j := slices.IndexFunc(all, func(h hit) bool { return h.ID == n.ID })
+			switch {
+			case j < 0:
+				all = append(all, hit{Notice: n, byName: q.byName})
+			case !q.byName:
+				all[j].byName = false
 			}
 		}
 	}
