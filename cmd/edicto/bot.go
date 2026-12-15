@@ -26,6 +26,7 @@ const (
 	cbAddPerson = "edicto_add_person"
 	cbAddCase   = "edicto_add_case"
 	cbCheck     = "edicto_check"
+	cbCheckOne  = "edicto_chk:"
 	cbCancel    = "edicto_cancel"
 	cbRename    = "edicto_ren:"
 	cbNoName    = "edicto_noname:"
@@ -154,6 +155,11 @@ func (a *app) onButton(ctx context.Context, callbackID, data string, msgID int64
 	case data == cbCheck:
 		toast = "Buscando..."
 		go a.checkNow(ctx, msgID)
+	case strings.HasPrefix(data, cbCheckOne):
+		if w, ok := byRef(cbCheckOne); ok {
+			toast = "Buscando..."
+			go a.checkOne(ctx, msgID, w)
+		}
 	case strings.HasPrefix(data, cbRename):
 		if w, ok := byRef(cbRename); ok {
 			a.askName(ctx, msgID, w)
@@ -451,6 +457,22 @@ func (a *app) checkNow(ctx context.Context, msgID int64) {
 	a.showPanel(ctx, id, note)
 }
 
+// checkOne searches a single watch from its row; it is not the daily check, so the panel's
+// last-check time stays.
+func (a *app) checkOne(ctx context.Context, msgID int64, w store.Watch) {
+	id := a.show(ctx, msgID, "Buscando <b>"+esc(display(w))+"</b> en el Tablón Edictal...", nil)
+	found, err := a.check(ctx, []store.Watch{w}, false)
+	note := display(w) + ": nada nuevo."
+	switch {
+	case err != nil:
+		note = display(w) + ": la búsqueda ha fallado."
+	case found > 0:
+		note = fmt.Sprintf("%s: %d anuncio(s) nuevo(s), arriba.", display(w), found)
+		id = 0
+	}
+	a.showPanel(ctx, id, note)
+}
+
 // showPanel lists what is watched by kind, with its buttons, on msgID or a new message.
 func (a *app) showPanel(ctx context.Context, msgID int64, note string) {
 	st := a.st.Snapshot()
@@ -506,12 +528,17 @@ func (a *app) showPanel(ctx context.Context, msgID int64, note string) {
 			}
 			ref := a.st.Ref(w.ID)
 			kb = append(kb, []telegram.Button{
-				{Text: "✏️ " + label, Data: cbRename + ref},
-				{Text: "🗑 " + label, Data: cbDelete + ref},
+				{Text: "🔎 " + label, Data: cbCheckOne + ref},
+				{Text: "✏️", Data: cbRename + ref},
+				{Text: "🗑", Data: cbDelete + ref},
 			})
 		}
 	}
-	kb = append(kb, []telegram.Button{{Text: "➕ Añadir", Data: cbAdd}, {Text: "🔎 Buscar ahora", Data: cbCheck}})
+	bottom := []telegram.Button{{Text: "➕ Añadir", Data: cbAdd}}
+	if len(st.Watches) > 1 {
+		bottom = append(bottom, telegram.Button{Text: "🔎 Buscar todo", Data: cbCheck})
+	}
+	kb = append(kb, bottom)
 
 	b.WriteString("\n<i>")
 	if st.LastCheck.IsZero() {
