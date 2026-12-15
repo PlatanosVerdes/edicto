@@ -26,7 +26,7 @@ checked against its control letter before it is stored.
 
 - The state file (`state.json`) is AES-256-GCM encrypted with `EDICTO_STATE_KEY`; a plaintext
   file from an older version is encrypted on start.
-- Telegram never gets a full DNI/NIE: messages show `•••••678Z`, buttons carry a keyed ref, and
+- Telegram never gets a full DNI/NIE: messages show `*****678Z`, buttons carry a keyed ref, and
   the owner's own message that typed it is deleted from the chat, a mistyped one too.
 - Logs and stored errors name nothing: a failed search is "búsqueda 2", and network errors drop
   the URL with the query.

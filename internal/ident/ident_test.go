@@ -58,10 +58,10 @@ func TestQueries(t *testing.T) {
 }
 
 func TestMasked(t *testing.T) {
-	if got := Masked(Person, "12345678Z"); got != "•••••678Z" {
+	if got := Masked(Person, "12345678Z"); got != "*****678Z" {
 		t.Errorf("person = %q", got)
 	}
-	if got := Masked(Person, "X1234567L"); got != "•••••567L" {
+	if got := Masked(Person, "X1234567L"); got != "*****567L" {
 		t.Errorf("NIE = %q", got)
 	}
 	if got := Masked(Plate, "1234ABC"); got != "1234ABC" {

@@ -225,8 +225,17 @@ func TestPersonNeverLeavesInClear(t *testing.T) {
 	if len(st.Watches) != 1 || st.Watches[0] != (store.Watch{Kind: ident.Person, ID: "87654321X", Name: "Yo"}) {
 		t.Fatalf("watches = %+v", st.Watches)
 	}
-	if got := tg.deleted(); len(got) != 1 || got[0] != 2 {
-		t.Errorf("deleted messages = %v, want the one with the DNI (2)", got)
+	if got := tg.deleted(); len(got) != 2 || got[0] != 2 || got[1] != 1 {
+		t.Errorf("deleted messages = %v, want the DNI's (2) and the question (1)", got)
+	}
+	confirm := ""
+	for _, s := range tg.texts() {
+		if strings.Contains(s, "Guardado") {
+			confirm = s
+		}
+	}
+	if !strings.Contains(confirm, "Yo (*****321X)") || !strings.Contains(confirm, "He borrado tu mensaje") {
+		t.Errorf("confirmation = %q", confirm)
 	}
 	a.st.Add(store.Watch{Kind: ident.Plate, ID: "1234ABC", Name: "Coche"})
 	a.showPanel(ctx, 0, "")
@@ -244,7 +253,7 @@ func TestPersonNeverLeavesInClear(t *testing.T) {
 			panel = s
 		}
 	}
-	if !strings.Contains(panel, "Vehículos") || !strings.Contains(panel, "•••••321X") {
+	if !strings.Contains(panel, "Vehículos") || !strings.Contains(panel, "*****321X") {
 		t.Errorf("panel = %q", panel)
 	}
 }
@@ -264,7 +273,12 @@ func TestWrongDNIIsDeletedToo(t *testing.T) {
 		t.Error("the DNI reached Telegram")
 	}
 	a.onMessage(ctx, 3, "1234ABC")
-	if got := tg.deleted(); len(got) != 1 {
-		t.Errorf("a plate message was deleted: %v", got)
+	for _, id := range tg.deleted() {
+		if id == 3 {
+			t.Error("the message with a plate was deleted")
+		}
+	}
+	if strings.Contains(tg.last(), "He borrado") {
+		t.Errorf("plate confirmation mentions a deletion: %q", tg.last())
 	}
 }
