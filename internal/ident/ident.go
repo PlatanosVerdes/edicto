@@ -80,7 +80,7 @@ func Masked(kind Kind, id string) string {
 	if kind != Person || len(id) < 4 {
 		return id
 	}
-	return strings.Repeat("•", len(id)-4) + id[len(id)-4:]
+	return strings.Repeat("*", len(id)-4) + id[len(id)-4:]
 }
 
 // split cuts an id where letters meet digits: B1234XY -> B, 1234, XY.

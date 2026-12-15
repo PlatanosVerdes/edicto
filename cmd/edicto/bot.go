@@ -47,9 +47,9 @@ type command struct {
 }
 
 var commands = []command{
-	{"edicto_lista", "Lo que vigilo"},
-	{"edicto_alta", "Vigilar una matrícula o un DNI/NIE"},
-	{"edicto_buscar", "Buscar ahora en el Tablón Edictal"},
+	{"edicto_lista", "Multas: matrículas y personas vigiladas"},
+	{"edicto_alta", "Multas: vigilar una matrícula o un DNI/NIE"},
+	{"edicto_buscar", "Multas: buscar ahora en el Tablón Edictal"},
 }
 
 func (a *app) serveCommands(w http.ResponseWriter, _ *http.Request) {
@@ -220,9 +220,13 @@ func (a *app) askName(ctx context.Context, msgID int64, w store.Watch) {
 // open prompt's when there is one.
 func (a *app) add(ctx context.Context, msgID int64, args []string, promptID int64) {
 	kind, id, name, err := splitID(args)
-	a.forget(ctx, msgID, args)
+	erased := a.forget(ctx, msgID, args)
 	if err != nil {
-		a.send(ctx, "<b>"+esc(capitalize(err.Error()))+".</b>\nPrueba otra vez.", cancelKeyboard)
+		text := "<b>" + esc(capitalize(err.Error())) + ".</b>\nPrueba otra vez."
+		if erased {
+			text += "\n\n" + erasedNote
+		}
+		a.send(ctx, text, cancelKeyboard)
 		if promptID == 0 {
 			a.setPrompt(&prompt{until: time.Now().Add(promptTTL)})
 		}
@@ -235,12 +239,27 @@ func (a *app) add(ctx context.Context, msgID int64, args []string, promptID int6
 		a.send(ctx, "No he podido guardarlo: "+esc(err.Error()), nil)
 		return
 	}
+	// The question is answered: drop it, and confirm at the bottom where the answer was typed.
+	if promptID != 0 {
+		if err := a.bot.Delete(ctx, promptID); err != nil {
+			a.log.Warn("could not delete the question", "err", err)
+		}
+	}
+	verb := "Guardado"
 	if !isNew {
-		a.showPanel(ctx, promptID, "Ya lo vigilaba; nombre actualizado.")
+		verb = "Ya lo vigilaba, nombre actualizado"
+	}
+	head := "✅ " + verb + ": <b>" + esc(display(w)) + "</b>"
+	if erased {
+		head += "\n" + erasedNote
+	}
+	kb := telegram.Keyboard{{{Text: "Ver la lista", Data: cbList}, {Text: "Añadir otro", Data: cbAdd}}}
+	if !isNew {
+		a.send(ctx, head, kb)
 		return
 	}
-	head := "Ya vigilo <b>" + esc(display(w)) + "</b>.\n\n"
-	shown := a.show(ctx, promptID, head+"Buscando en el Tablón Edictal...", nil)
+	head += "\n\n"
+	shown := a.send(ctx, head+"Buscando en el Tablón Edictal...", nil)
 	found, err := a.check(ctx, []store.Watch{w}, false)
 	var result string
 	switch {
@@ -251,7 +270,6 @@ func (a *app) add(ctx context.Context, msgID int64, args []string, promptID int6
 	default:
 		result = fmt.Sprintf("Aparece en %d anuncio(s); te los he enviado justo debajo.", found)
 	}
-	kb := telegram.Keyboard{{{Text: "Ver la lista", Data: cbList}, {Text: "Añadir otro", Data: cbAdd}}}
 	if found > 0 {
 		// The summary goes below the notices it points to.
 		a.show(ctx, shown, head+"Búsqueda hecha.", nil)
@@ -261,15 +279,19 @@ func (a *app) add(ctx context.Context, msgID int64, args []string, promptID int6
 	a.show(ctx, shown, head+result, kb)
 }
 
+const erasedNote = "<i>He borrado tu mensaje para que el DNI/NIE no quede en el chat.</i>"
+
 // forget deletes the owner's message when it looks like it carries a DNI/NIE, valid or not, so
-// the chat does not keep it.
-func (a *app) forget(ctx context.Context, msgID int64, args []string) {
+// the chat does not keep it. It reports whether it did.
+func (a *app) forget(ctx context.Context, msgID int64, args []string) bool {
 	if msgID == 0 || !personLike.MatchString(strings.NewReplacer(".", "", "-", "").Replace(strings.Join(args, ""))) {
-		return
+		return false
 	}
 	if err := a.bot.Delete(ctx, msgID); err != nil {
 		a.log.Warn("could not delete the message with a DNI", "err", err)
+		return false
 	}
+	return true
 }
 
 // A plate has four digits; seven or eight in a row are a DNI/NIE.
