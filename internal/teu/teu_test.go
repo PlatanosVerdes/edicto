@@ -108,3 +108,11 @@ func TestSearchHTTPError(t *testing.T) {
 		t.Error("no error on 503")
 	}
 }
+
+func TestSearchErrorHidesTheQuery(t *testing.T) {
+	c := &Client{HTTP: &http.Client{}, Base: "http://127.0.0.1:1/notificaciones.php"}
+	_, err := c.Search(context.Background(), "87654321X")
+	if err == nil || strings.Contains(err.Error(), "87654321X") {
+		t.Errorf("error = %v", err)
+	}
+}

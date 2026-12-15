@@ -60,6 +60,11 @@ func (c *Client) Search(ctx context.Context, query string) ([]Notice, error) {
 	req.Header.Set("User-Agent", "Mozilla/5.0 (compatible; edicto)")
 	resp, err := c.HTTP.Do(req)
 	if err != nil {
+		// The URL holds the query, a DNI maybe; keep it out of errors and logs.
+		var uerr *url.Error
+		if errors.As(err, &uerr) {
+			return nil, uerr.Err
+		}
 		return nil, err
 	}
 	defer resp.Body.Close()
