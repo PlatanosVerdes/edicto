@@ -379,3 +379,42 @@ func TestWhen(t *testing.T) {
 		}
 	}
 }
+
+func TestSearchOneRow(t *testing.T) {
+	var asked []string
+	a, tg := newTestApp(t, func(q string) string {
+		asked = append(asked, q)
+		if q == "1234ABC" {
+			return oneHit("BOE-N-2026-9")
+		}
+		return noHits
+	})
+	ctx := context.Background()
+	a.st.Add(store.Watch{Kind: ident.Plate, ID: "1234ABC", Name: "Coche"})
+	a.showPanel(ctx, 0, "")
+	if strings.Contains(tg.raw(), cbCheck+`"`) {
+		t.Error("a single watch got a search-all button")
+	}
+	a.st.Add(store.Watch{Kind: ident.Plate, ID: "5678DEF", Name: "Moto"})
+	a.showPanel(ctx, 0, "")
+	if !strings.Contains(tg.raw(), "Buscar todo") {
+		t.Error("no search-all button with two watches")
+	}
+
+	a.onButton(ctx, "cb", cbCheckOne+a.st.Ref("1234ABC"), 9)
+	deadline := time.Now().Add(5 * time.Second)
+	for !strings.Contains(tg.last(), "1234ABC Coche: 1 anuncio(s) nuevo(s)") && time.Now().Before(deadline) {
+		time.Sleep(20 * time.Millisecond)
+	}
+	if !strings.Contains(tg.last(), "1234ABC Coche: 1 anuncio(s) nuevo(s)") {
+		t.Fatalf("panel = %q", tg.last())
+	}
+	for _, q := range asked {
+		if strings.Contains(q, "5678") {
+			t.Errorf("searched the other row too: %q", q)
+		}
+	}
+	if !a.st.Snapshot().LastCheck.IsZero() {
+		t.Error("a row's search counted as the daily check")
+	}
+}

@@ -54,7 +54,7 @@ fallback; it ignores plain text unless it has just asked something. It answers o
 
 | Command | |
 | :--- | :--- |
-| `/edicto_lista` | Vehicles, people and files, each with rename and remove buttons, plus Add and Search now |
+| `/edicto_lista` | Vehicles, people and files, each with search, rename and remove buttons, plus Add and, with more than one, Search all |
 | `/edicto_alta` | Asks what to watch (vehicle, person or file) and then for it; `/edicto_alta 1234ABC Coche`, `/edicto_alta 12345678Z Ana Pérez Gil` or `/edicto_alta expediente 2026/123456` skip the questions |
 | `/edicto_buscar` | Checks everything now |
 
