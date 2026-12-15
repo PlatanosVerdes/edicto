@@ -18,7 +18,7 @@ import (
 	"time"
 	_ "time/tzdata"
 
-	"github.com/PlatanosVerdes/edicto/internal/plate"
+	"github.com/PlatanosVerdes/edicto/internal/ident"
 	"github.com/PlatanosVerdes/edicto/internal/store"
 	"github.com/PlatanosVerdes/edicto/internal/telegram"
 	"github.com/PlatanosVerdes/edicto/internal/teu"
@@ -34,11 +34,12 @@ const (
 )
 
 type config struct {
-	token   string
-	chat    int64
-	dataDir string
-	checkAt time.Duration // offset from local midnight
-	port    string
+	token    string
+	stateKey string
+	chat     int64
+	dataDir  string
+	checkAt  time.Duration // offset from local midnight
+	port     string
 }
 
 func main() {
@@ -60,6 +61,10 @@ func loadConfig() (config, error) {
 	}
 	if c.token == "" {
 		return c, errors.New("EDICTO_TELEGRAM_TOKEN is not set")
+	}
+	c.stateKey = os.Getenv("EDICTO_STATE_KEY")
+	if c.stateKey == "" {
+		return c, errors.New("EDICTO_STATE_KEY is not set (openssl rand -base64 32)")
 	}
 	chat, err := strconv.ParseInt(os.Getenv("EDICTO_TELEGRAM_CHAT"), 10, 64)
 	if err != nil {
@@ -86,7 +91,7 @@ func run(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	st, err := store.Open(filepath.Join(cfg.dataDir, "state.json"))
+	st, err := store.Open(filepath.Join(cfg.dataDir, "state.json"), cfg.stateKey)
 	if err != nil {
 		return fmt.Errorf("state: %w", err)
 	}
@@ -115,7 +120,7 @@ func run(log *slog.Logger) error {
 		}
 	}()
 
-	log.Info("listening", "addr", srv.Addr, "vehicles", len(st.Snapshot().Vehicles), "version", buildVersion)
+	log.Info("listening", "addr", srv.Addr, "watches", len(st.Snapshot().Watches), "version", buildVersion)
 	a.daily(ctx)
 
 	shutdown, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -166,7 +171,7 @@ func nextRun(now, lastCheck time.Time, at time.Duration) time.Time {
 
 func (a *app) checkWithRetries(ctx context.Context) {
 	for attempt := 1; ; attempt++ {
-		_, err := a.check(ctx, a.st.Snapshot().Vehicles, true)
+		_, err := a.check(ctx, a.st.Snapshot().Watches, true)
 		if err == nil || ctx.Err() != nil {
 			return
 		}
@@ -187,23 +192,24 @@ func (a *app) checkWithRetries(ctx context.Context) {
 // check searches every plate's variants and sends each notice not sent before as a message of its
 // own. It returns how many it sent.
 // Only a full check counts as the day's: a single new plate's must not skip the others.
-func (a *app) check(ctx context.Context, vehicles []store.Vehicle, full bool) (int, error) {
+func (a *app) check(ctx context.Context, watches []store.Watch, full bool) (int, error) {
 	a.checking.Lock()
 	defer a.checking.Unlock()
 
 	sent := 0
 	var errs []error
-	for _, v := range vehicles {
-		notices, err := a.search(ctx, v.Plate)
+	for i, v := range watches {
+		notices, err := a.search(ctx, v.ID)
 		if err != nil {
-			errs = append(errs, fmt.Errorf("%s: %w", v.Plate, err))
+			// The error reaches logs and the panel, so it names the watch by position, not by id.
+			errs = append(errs, fmt.Errorf("búsqueda %d: %w", i+1, err))
 			continue
 		}
 		ids := make([]string, len(notices))
 		for i, n := range notices {
 			ids[i] = n.ID
 		}
-		fresh, err := a.st.MarkSeen(v.Plate, ids)
+		fresh, err := a.st.MarkSeen(v.ID, ids)
 		if err != nil {
 			errs = append(errs, err)
 			continue
@@ -224,13 +230,13 @@ func (a *app) check(ctx context.Context, vehicles []store.Vehicle, full bool) (i
 			a.log.Error("could not save the state", "err", serr)
 		}
 	}
-	a.log.Info("check done", "vehicles", len(vehicles), "new", sent, "err", err)
+	a.log.Info("check done", "watches", len(watches), "new", sent, "err", err)
 	return sent, err
 }
 
-func (a *app) search(ctx context.Context, p string) ([]teu.Notice, error) {
+func (a *app) search(ctx context.Context, id string) ([]teu.Notice, error) {
 	var all []teu.Notice
-	for i, q := range plate.Queries(p) {
+	for i, q := range ident.Queries(id) {
 		if i > 0 {
 			select {
 			case <-ctx.Done():

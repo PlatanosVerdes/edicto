@@ -1,9 +1,12 @@
 package main
 
 import (
+	"errors"
 	"reflect"
 	"testing"
 	"time"
+
+	"github.com/PlatanosVerdes/edicto/internal/ident"
 )
 
 func TestNextRun(t *testing.T) {
@@ -46,24 +49,30 @@ func TestParseCommand(t *testing.T) {
 	}
 }
 
-func TestSplitPlate(t *testing.T) {
+func TestSplitID(t *testing.T) {
 	tests := []struct {
-		args        []string
-		plate, name string
-		ok          bool
+		args     []string
+		kind     ident.Kind
+		id, name string
+		err      error
 	}{
-		{[]string{"1234abc"}, "1234ABC", "", true},
-		{[]string{"1234ABC", "XSR", "900"}, "1234ABC", "XSR 900", true},
-		{[]string{"1234", "ABC", "moto"}, "1234ABC", "moto", true},
-		{[]string{"B", "1234", "XY", "coche", "viejo"}, "B1234XY", "coche viejo", true},
-		{[]string{"1234-ABC"}, "1234ABC", "", true},
-		{nil, "", "", false},
-		{[]string{"hola"}, "", "", false},
+		{[]string{"1234abc"}, ident.Plate, "1234ABC", "", nil},
+		{[]string{"1234ABC", "XSR", "900"}, ident.Plate, "1234ABC", "XSR 900", nil},
+		{[]string{"1234", "ABC", "Coche"}, ident.Plate, "1234ABC", "Coche", nil},
+		{[]string{"B", "1234", "XY", "Coche", "viejo"}, ident.Plate, "B1234XY", "Coche viejo", nil},
+		{[]string{"12345678Z", "Ana"}, ident.Person, "12345678Z", "Ana", nil},
+		{[]string{"12.345.678", "Z", "Ana", "B"}, ident.Person, "12345678Z", "Ana B", nil},
+		{[]string{"X", "1234567", "L"}, ident.Person, "X1234567L", "", nil},
+		{[]string{"12345678A", "Ana"}, "", "", "", ident.ErrControlDigit},
+		{[]string{"hola"}, "", "", "", ident.ErrNotAnID},
 	}
 	for _, tt := range tests {
-		p, name, err := splitPlate(tt.args)
-		if (err == nil) != tt.ok || p != tt.plate || name != tt.name {
-			t.Errorf("splitPlate(%q) = %q, %q, %v", tt.args, p, name, err)
+		kind, id, name, err := splitID(tt.args)
+		if kind != tt.kind || id != tt.id || name != tt.name || (tt.err != nil && !errors.Is(err, tt.err)) || (tt.err == nil && err != nil) {
+			t.Errorf("splitID(%q) = %q, %q, %q, %v", tt.args, kind, id, name, err)
 		}
+	}
+	if _, _, _, err := splitID(nil); err == nil {
+		t.Error("splitID(nil) gave no error")
 	}
 }

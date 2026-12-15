@@ -7,16 +7,18 @@ import (
 	"fmt"
 	"html"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
-	"github.com/PlatanosVerdes/edicto/internal/plate"
+	"github.com/PlatanosVerdes/edicto/internal/ident"
 	"github.com/PlatanosVerdes/edicto/internal/store"
 	"github.com/PlatanosVerdes/edicto/internal/telegram"
 	"github.com/PlatanosVerdes/edicto/internal/teu"
 )
 
-// Button data carries the edicto_ prefix, so switchboard routes the presses here.
+// Button data carries the edicto_ prefix, so switchboard routes the presses here, and a watch's
+// keyed ref instead of its id, so no DNI is stored with Telegram.
 const (
 	cbList      = "edicto_list"
 	cbAdd       = "edicto_add"
@@ -34,7 +36,7 @@ const (
 // prompt is the question the bot is waiting a typed answer for. Plain text reaches edicto as
 // switchboard's fallback, and is ignored unless a prompt is open.
 type prompt struct {
-	rename string // the plate being renamed; empty when adding one
+	rename string // the id being renamed; empty when adding one
 	msgID  int64
 	until  time.Time
 }
@@ -45,8 +47,8 @@ type command struct {
 }
 
 var commands = []command{
-	{"edicto_lista", "Tus matrículas vigiladas"},
-	{"edicto_alta", "Vigilar una matrícula nueva"},
+	{"edicto_lista", "Lo que vigilo"},
+	{"edicto_alta", "Vigilar una matrícula o un DNI/NIE"},
 	{"edicto_buscar", "Buscar ahora en el Tablón Edictal"},
 }
 
@@ -65,16 +67,16 @@ func (a *app) serveUpdate(ctx context.Context, w http.ResponseWriter, r *http.Re
 	// switchboard waits 15 s at most; searches take longer.
 	switch {
 	case u.Message != nil && u.Message.Chat.ID == a.cfg.chat:
-		go a.onMessage(ctx, u.Message.Text)
+		go a.onMessage(ctx, u.Message.MessageID, u.Message.Text)
 	case u.Callback != nil && u.Callback.Message != nil && u.Callback.Message.Chat.ID == a.cfg.chat:
 		go a.onButton(ctx, u.Callback.ID, u.Callback.Data, u.Callback.Message.MessageID)
 	}
 }
 
-func (a *app) onMessage(ctx context.Context, text string) {
+func (a *app) onMessage(ctx context.Context, msgID int64, text string) {
 	name, args := parseCommand(text)
 	if name == "" {
-		a.onAnswer(ctx, text)
+		a.onAnswer(ctx, msgID, text)
 		return
 	}
 	a.setPrompt(nil)
@@ -83,17 +85,18 @@ func (a *app) onMessage(ctx context.Context, text string) {
 		a.showPanel(ctx, 0, "")
 	case "edicto_alta":
 		if len(args) == 0 {
-			a.askPlate(ctx, 0)
+			a.askID(ctx, 0)
 		} else {
-			a.addPlate(ctx, args, 0)
+			a.add(ctx, msgID, args, 0)
 		}
 	case "edicto_baja":
-		p, _, err := splitPlate(args)
+		_, id, _, err := splitID(args)
+		a.forget(ctx, msgID, args)
 		if err != nil {
 			a.showPanel(ctx, 0, "")
 			return
 		}
-		a.confirmDelete(ctx, 0, p)
+		a.confirmDelete(ctx, 0, id)
 	case "edicto_buscar":
 		a.checkNow(ctx, 0)
 	}
@@ -106,61 +109,78 @@ func (a *app) onButton(ctx context.Context, callbackID, data string, msgID int64
 			a.log.Warn("could not answer the button", "err", err)
 		}
 	}()
+	byRef := func(prefix string) (store.Watch, bool) {
+		w, ok := a.st.ByRef(strings.TrimPrefix(data, prefix))
+		if !ok {
+			toast = "Ya no está en la lista"
+			a.showPanel(ctx, msgID, "")
+		}
+		return w, ok
+	}
 	switch {
-	case data == cbList:
-		a.setPrompt(nil)
-		a.showPanel(ctx, msgID, "")
-	case data == cbCancel:
+	case data == cbList, data == cbCancel:
 		a.setPrompt(nil)
 		a.showPanel(ctx, msgID, "")
 	case data == cbAdd:
-		a.askPlate(ctx, msgID)
+		a.askID(ctx, msgID)
 	case data == cbCheck:
 		toast = "Buscando..."
 		go a.checkNow(ctx, msgID)
 	case strings.HasPrefix(data, cbRename):
-		a.askName(ctx, msgID, strings.TrimPrefix(data, cbRename))
+		if w, ok := byRef(cbRename); ok {
+			a.askName(ctx, msgID, w)
+		}
 	case strings.HasPrefix(data, cbNoName):
 		a.setPrompt(nil)
-		p := strings.TrimPrefix(data, cbNoName)
-		if _, err := a.st.Add(store.Vehicle{Plate: p}); err != nil {
-			toast = "No he podido guardarlo"
-			return
+		if w, ok := byRef(cbNoName); ok {
+			w.Name = ""
+			if _, err := a.st.Add(w); err != nil {
+				toast = "No he podido guardarlo"
+				return
+			}
+			a.showPanel(ctx, msgID, "Nombre quitado.")
 		}
-		a.showPanel(ctx, msgID, "Nombre quitado de "+p+".")
-	case strings.HasPrefix(data, cbDelete):
-		a.confirmDelete(ctx, msgID, strings.TrimPrefix(data, cbDelete))
 	case strings.HasPrefix(data, cbDeleteYes):
-		p := strings.TrimPrefix(data, cbDeleteYes)
-		if _, err := a.st.Remove(p); err != nil {
-			toast = "No he podido quitarla"
-			return
+		if w, ok := byRef(cbDeleteYes); ok {
+			if _, err := a.st.Remove(w.ID); err != nil {
+				toast = "No he podido quitarlo"
+				return
+			}
+			toast = "Quitado"
+			a.showPanel(ctx, msgID, "Ya no vigilo "+display(w)+".")
 		}
-		toast = p + " quitada"
-		a.showPanel(ctx, msgID, "Ya no vigilo "+p+".")
+	case strings.HasPrefix(data, cbDelete):
+		if w, ok := byRef(cbDelete); ok {
+			a.confirmDelete(ctx, msgID, w.ID)
+		}
 	}
 }
 
 // onAnswer takes typed text as the answer to the open prompt.
-func (a *app) onAnswer(ctx context.Context, text string) {
+func (a *app) onAnswer(ctx context.Context, msgID int64, text string) {
 	pr := a.currentPrompt()
 	if pr == nil {
 		return
 	}
-	if pr.rename != "" {
-		name := strings.Join(strings.Fields(text), " ")
-		if len([]rune(name)) > maxNameLen {
-			name = string([]rune(name)[:maxNameLen])
-		}
-		a.setPrompt(nil)
-		if _, err := a.st.Add(store.Vehicle{Plate: pr.rename, Name: name}); err != nil {
-			a.send(ctx, "No he podido guardar el nombre: "+esc(err.Error()), nil)
-			return
-		}
-		a.showPanel(ctx, pr.msgID, "Nombre guardado.")
+	if pr.rename == "" {
+		a.add(ctx, msgID, strings.Fields(text), pr.msgID)
 		return
 	}
-	a.addPlate(ctx, strings.Fields(text), pr.msgID)
+	name := strings.Join(strings.Fields(text), " ")
+	if len([]rune(name)) > maxNameLen {
+		name = string([]rune(name)[:maxNameLen])
+	}
+	a.setPrompt(nil)
+	for _, w := range a.st.Snapshot().Watches {
+		if w.ID == pr.rename {
+			w.Name = name
+			if _, err := a.st.Add(w); err != nil {
+				a.send(ctx, "No he podido guardar el nombre: "+esc(err.Error()), nil)
+				return
+			}
+		}
+	}
+	a.showPanel(ctx, pr.msgID, "Nombre guardado.")
 }
 
 func (a *app) setPrompt(p *prompt) {
@@ -181,92 +201,108 @@ func (a *app) currentPrompt() *prompt {
 
 var cancelKeyboard = telegram.Keyboard{{{Text: "Cancelar", Data: cbCancel}}}
 
-func (a *app) askPlate(ctx context.Context, msgID int64) {
-	text := "<b>Nueva matrícula</b>\n\nEscríbeme la matrícula y, si quieres, un nombre detrás.\n" +
-		"Por ejemplo: <code>1234ABC Coche</code>"
+func (a *app) askID(ctx context.Context, msgID int64) {
+	text := "<b>Vigilar algo nuevo</b>\n\nEscríbeme una matrícula o un DNI/NIE y, si quieres, un nombre detrás.\n" +
+		"Por ejemplo: <code>1234ABC Coche</code> o <code>12345678Z Ana</code>\n\n" +
+		"<i>Si es un DNI/NIE, borro tu mensaje del chat y lo guardo cifrado.</i>"
 	id := a.show(ctx, msgID, text, cancelKeyboard)
 	a.setPrompt(&prompt{msgID: id, until: time.Now().Add(promptTTL)})
 }
 
-func (a *app) askName(ctx context.Context, msgID int64, p string) {
-	text := fmt.Sprintf("¿Qué nombre le pongo a <b>%s</b>?", esc(p))
-	kb := telegram.Keyboard{{{Text: "Sin nombre", Data: cbNoName + p}, {Text: "Cancelar", Data: cbCancel}}}
+func (a *app) askName(ctx context.Context, msgID int64, w store.Watch) {
+	text := fmt.Sprintf("¿Qué nombre le pongo a <b>%s</b>?", esc(ident.Masked(w.Kind, w.ID)))
+	kb := telegram.Keyboard{{{Text: "Sin nombre", Data: cbNoName + a.st.Ref(w.ID)}, {Text: "Cancelar", Data: cbCancel}}}
 	id := a.show(ctx, msgID, text, kb)
-	a.setPrompt(&prompt{rename: p, msgID: id, until: time.Now().Add(promptTTL)})
+	a.setPrompt(&prompt{rename: w.ID, msgID: id, until: time.Now().Add(promptTTL)})
 }
 
-// addPlate adds the plate at the front of args, searches it at once and reports on one message:
-// the open prompt's when there is one.
-func (a *app) addPlate(ctx context.Context, args []string, promptID int64) {
-	p, name, err := splitPlate(args)
+// add watches the id at the front of args, searches it at once and reports on one message: the
+// open prompt's when there is one.
+func (a *app) add(ctx context.Context, msgID int64, args []string, promptID int64) {
+	kind, id, name, err := splitID(args)
+	a.forget(ctx, msgID, args)
 	if err != nil {
-		a.send(ctx, "<b>Eso no parece una matrícula española.</b>\n"+
-			"Valen <code>1234ABC</code>, <code>B1234XY</code> o <code>C1234ABC</code>. Prueba otra vez.",
-			cancelKeyboard)
+		a.send(ctx, "<b>"+esc(capitalize(err.Error()))+".</b>\nPrueba otra vez.", cancelKeyboard)
 		if promptID == 0 {
 			a.setPrompt(&prompt{until: time.Now().Add(promptTTL)})
 		}
 		return
 	}
 	a.setPrompt(nil)
-	v := store.Vehicle{Plate: p, Name: name}
-	isNew, err := a.st.Add(v)
+	w := store.Watch{Kind: kind, ID: id, Name: name}
+	isNew, err := a.st.Add(w)
 	if err != nil {
-		a.send(ctx, "No he podido guardarla: "+esc(err.Error()), nil)
+		a.send(ctx, "No he podido guardarlo: "+esc(err.Error()), nil)
 		return
 	}
 	if !isNew {
-		a.showPanel(ctx, promptID, "Ya vigilaba "+p+"; nombre actualizado.")
+		a.showPanel(ctx, promptID, "Ya lo vigilaba; nombre actualizado.")
 		return
 	}
-	head := "<b>" + esc(label(v)) + "</b> añadida.\n\n"
-	id := a.show(ctx, promptID, head+"Buscándola en el Tablón Edictal...", nil)
-	found, err := a.check(ctx, []store.Vehicle{v}, false)
+	head := "Ya vigilo <b>" + esc(display(w)) + "</b>.\n\n"
+	shown := a.show(ctx, promptID, head+"Buscando en el Tablón Edictal...", nil)
+	found, err := a.check(ctx, []store.Watch{w}, false)
 	var result string
 	switch {
 	case err != nil:
 		result = "La primera búsqueda ha fallado; la repito en la consulta diaria."
 	case found == 0:
-		result = "No aparece en ningún anuncio. La busco cada día a las " + clock(a.cfg.checkAt) + "."
+		result = "No aparece en ningún anuncio. Lo busco cada día a las " + clock(a.cfg.checkAt) + "."
 	default:
 		result = fmt.Sprintf("Aparece en %d anuncio(s); te los he enviado justo debajo.", found)
 	}
-	kb := telegram.Keyboard{{{Text: "Mis matrículas", Data: cbList}, {Text: "Añadir otra", Data: cbAdd}}}
+	kb := telegram.Keyboard{{{Text: "Ver la lista", Data: cbList}, {Text: "Añadir otro", Data: cbAdd}}}
 	if found > 0 {
 		// The summary goes below the notices it points to.
-		a.show(ctx, id, head+"Búsqueda hecha.", nil)
+		a.show(ctx, shown, head+"Búsqueda hecha.", nil)
 		a.send(ctx, head+result, kb)
 		return
 	}
-	a.show(ctx, id, head+result, kb)
+	a.show(ctx, shown, head+result, kb)
 }
 
-func (a *app) confirmDelete(ctx context.Context, msgID int64, p string) {
-	st := a.st.Snapshot()
-	known := false
-	for _, v := range st.Vehicles {
-		known = known || v.Plate == p
-	}
-	if !known {
-		a.showPanel(ctx, msgID, p+" no estaba en la lista.")
+// forget deletes the owner's message when it looks like it carries a DNI/NIE, valid or not, so
+// the chat does not keep it.
+func (a *app) forget(ctx context.Context, msgID int64, args []string) {
+	if msgID == 0 || !personLike.MatchString(strings.NewReplacer(".", "", "-", "").Replace(strings.Join(args, ""))) {
 		return
 	}
-	text := fmt.Sprintf("¿Dejo de vigilar <b>%s</b>?", esc(p))
-	if n := len(st.Seen[p]); n > 0 {
+	if err := a.bot.Delete(ctx, msgID); err != nil {
+		a.log.Warn("could not delete the message with a DNI", "err", err)
+	}
+}
+
+// A plate has four digits; seven or eight in a row are a DNI/NIE.
+var personLike = regexp.MustCompile(`[0-9]{7,8}`)
+
+func (a *app) confirmDelete(ctx context.Context, msgID int64, id string) {
+	st := a.st.Snapshot()
+	var w store.Watch
+	for _, x := range st.Watches {
+		if x.ID == id {
+			w = x
+		}
+	}
+	if w.ID == "" {
+		a.showPanel(ctx, msgID, "No estaba en la lista.")
+		return
+	}
+	text := fmt.Sprintf("¿Dejo de vigilar <b>%s</b>?", esc(display(w)))
+	if n := len(st.Seen[id]); n > 0 {
 		text += fmt.Sprintf("\nOlvidaré también los %d anuncio(s) que ya te avisé.", n)
 	}
-	kb := telegram.Keyboard{{{Text: "Sí, quitarla", Data: cbDeleteYes + p}, {Text: "Cancelar", Data: cbList}}}
+	kb := telegram.Keyboard{{{Text: "Sí, quitarlo", Data: cbDeleteYes + a.st.Ref(id)}, {Text: "Cancelar", Data: cbList}}}
 	a.show(ctx, msgID, text, kb)
 }
 
 func (a *app) checkNow(ctx context.Context, msgID int64) {
-	vehicles := a.st.Snapshot().Vehicles
-	if len(vehicles) == 0 {
+	watches := a.st.Snapshot().Watches
+	if len(watches) == 0 {
 		a.showPanel(ctx, msgID, "")
 		return
 	}
 	id := a.show(ctx, msgID, "Buscando en el Tablón Edictal...", nil)
-	found, err := a.check(ctx, vehicles, true)
+	found, err := a.check(ctx, watches, true)
 	note := "Nada nuevo."
 	switch {
 	case err != nil:
@@ -279,38 +315,59 @@ func (a *app) checkNow(ctx context.Context, msgID int64) {
 	a.showPanel(ctx, id, note)
 }
 
-// showPanel lists the plates with their buttons, on msgID or a new message.
+// showPanel lists what is watched, plates first, with their buttons, on msgID or a new message.
 func (a *app) showPanel(ctx context.Context, msgID int64, note string) {
 	st := a.st.Snapshot()
-	if len(st.Vehicles) == 0 {
-		text := "<b>Edicto</b>\n\nTodavía no vigilo ninguna matrícula. Añade una y la busco cada día " +
+	if len(st.Watches) == 0 {
+		text := "<b>Edicto</b>\n\nTodavía no vigilo nada. Dame una matrícula o un DNI/NIE y lo busco cada día " +
 			"en el Tablón Edictal Único del BOE, donde acaban las multas que no han podido entregarte."
 		if note != "" {
 			text = esc(note) + "\n\n" + text
 		}
-		a.show(ctx, msgID, text, telegram.Keyboard{{{Text: "➕ Añadir matrícula", Data: cbAdd}}})
+		a.show(ctx, msgID, text, telegram.Keyboard{{{Text: "➕ Añadir", Data: cbAdd}}})
 		return
 	}
 	var b strings.Builder
-	b.WriteString("<b>Matrículas vigiladas</b>\n")
 	var kb telegram.Keyboard
-	for _, v := range st.Vehicles {
-		fmt.Fprintf(&b, "\n<b>%s</b>", esc(v.Plate))
-		if v.Name != "" {
-			fmt.Fprintf(&b, "  %s", esc(v.Name))
+	for _, section := range []struct {
+		kind  ident.Kind
+		title string
+	}{{ident.Plate, "Vehículos"}, {ident.Person, "Personas"}} {
+		first := true
+		for _, w := range st.Watches {
+			if w.Kind != section.kind {
+				continue
+			}
+			if first {
+				if b.Len() > 0 {
+					b.WriteString("\n")
+				}
+				b.WriteString("<b>" + section.title + "</b>\n")
+				first = false
+			}
+			shown := ident.Masked(w.Kind, w.ID)
+			fmt.Fprintf(&b, "\n<code>%s</code>", esc(shown))
+			if w.Name != "" {
+				fmt.Fprintf(&b, "  %s", esc(w.Name))
+			}
+			switch n := len(st.Seen[w.ID]); n {
+			case 0:
+				b.WriteString("\nSin anuncios\n")
+			case 1:
+				b.WriteString("\n⚠️ 1 anuncio\n")
+			default:
+				fmt.Fprintf(&b, "\n⚠️ %d anuncios\n", n)
+			}
+			label := shown
+			if w.Name != "" {
+				label = w.Name
+			}
+			ref := a.st.Ref(w.ID)
+			kb = append(kb, []telegram.Button{
+				{Text: "✏️ " + label, Data: cbRename + ref},
+				{Text: "🗑 " + label, Data: cbDelete + ref},
+			})
 		}
-		switch n := len(st.Seen[v.Plate]); n {
-		case 0:
-			b.WriteString("\nSin anuncios\n")
-		case 1:
-			b.WriteString("\n⚠️ 1 anuncio\n")
-		default:
-			fmt.Fprintf(&b, "\n⚠️ %d anuncios\n", n)
-		}
-		kb = append(kb, []telegram.Button{
-			{Text: "✏️ " + v.Plate, Data: cbRename + v.Plate},
-			{Text: "🗑 " + v.Plate, Data: cbDelete + v.Plate},
-		})
 	}
 	kb = append(kb, []telegram.Button{{Text: "➕ Añadir", Data: cbAdd}, {Text: "🔎 Buscar ahora", Data: cbCheck}})
 
@@ -330,9 +387,9 @@ func (a *app) showPanel(ctx context.Context, msgID int64, note string) {
 	a.show(ctx, msgID, b.String(), kb)
 }
 
-func noticeMessage(v store.Vehicle, n teu.Notice) string {
+func noticeMessage(w store.Watch, n teu.Notice) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "⚠️ <b>%s</b> aparece en el Tablón Edictal\n", esc(label(v)))
+	fmt.Fprintf(&b, "⚠️ <b>%s</b> aparece en el Tablón Edictal\n", esc(display(w)))
 	if n.Publisher != "" {
 		b.WriteString("\n<b>" + esc(n.Publisher) + "</b>")
 	}
@@ -342,7 +399,11 @@ func noticeMessage(v store.Vehicle, n teu.Notice) string {
 	if n.Bulletin != "" {
 		b.WriteString("\n<i>" + esc(n.Bulletin) + "</i>")
 	}
-	b.WriteString("\n\nBusca la matrícula en el PDF: ahí están el expediente, quién la pone y el plazo " +
+	what := "la matrícula"
+	if w.Kind == ident.Person {
+		what = "el DNI/NIE"
+	}
+	b.WriteString("\n\nBusca " + what + " en el PDF: ahí están el expediente, quién lo emite y el plazo " +
 		"para pagar o recurrir.")
 	return b.String()
 }
@@ -375,26 +436,41 @@ func parseCommand(text string) (string, []string) {
 	return strings.ToLower(name), fields[1:]
 }
 
-// splitPlate takes the plate from the front of the arguments, written joined or in pieces
-// ("1234 ABC", "B 1234 XY"), and leaves the rest as the vehicle's name.
-func splitPlate(args []string) (string, string, error) {
-	for n := min(len(args), 3); n >= 1; n-- {
-		if p, err := plate.Normalize(strings.Join(args[:n], "")); err == nil {
-			return p, strings.Join(args[n:], " "), nil
+// splitID takes a plate or DNI/NIE from the front of the arguments, written joined or in pieces
+// ("1234 ABC", "B 1234 XY", "12345678 Z"), and leaves the rest as the name.
+func splitID(args []string) (ident.Kind, string, string, error) {
+	var firstErr error
+	for n := min(len(args), 4); n >= 1; n-- {
+		kind, id, err := ident.Parse(strings.Join(args[:n], ""))
+		if err == nil {
+			return kind, id, strings.Join(args[n:], " "), nil
+		}
+		// A DNI with a wrong letter says so, rather than "not an id".
+		if errors.Is(err, ident.ErrControlDigit) || firstErr == nil {
+			firstErr = err
 		}
 	}
-	if len(args) == 0 {
-		return "", "", errors.New("falta la matrícula")
+	if firstErr == nil {
+		firstErr = errors.New("falta la matrícula o el DNI/NIE")
 	}
-	_, err := plate.Normalize(args[0])
-	return "", "", err
+	return "", "", "", firstErr
 }
 
-func label(v store.Vehicle) string {
-	if v.Name == "" {
-		return v.Plate
+// display is a watch as shown anywhere: the DNI/NIE masked, the name when there is one.
+func display(w store.Watch) string {
+	shown := ident.Masked(w.Kind, w.ID)
+	if w.Name == "" {
+		return shown
 	}
-	return v.Plate + " (" + v.Name + ")"
+	return w.Name + " (" + shown + ")"
+}
+
+func capitalize(s string) string {
+	if s == "" {
+		return s
+	}
+	r := []rune(s)
+	return strings.ToUpper(string(r[0])) + string(r[1:])
 }
 
 func esc(s string) string { return html.EscapeString(s) }

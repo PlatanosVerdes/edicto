@@ -51,6 +51,12 @@ func (b *Bot) Edit(ctx context.Context, id int64, html string, kb Keyboard) erro
 	return err
 }
 
+// Delete removes a message, the owner's own too: a bot may delete incoming messages in a private
+// chat.
+func (b *Bot) Delete(ctx context.Context, id int64) error {
+	return b.call(ctx, "deleteMessage", map[string]any{"chat_id": b.Chat, "message_id": id}, nil)
+}
+
 // Answer stops a pressed button's spinner, with an optional toast.
 func (b *Bot) Answer(ctx context.Context, callbackID, toast string) error {
 	return b.call(ctx, "answerCallbackQuery", map[string]any{"callback_query_id": callbackID, "text": toast}, nil)
